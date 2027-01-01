@@ -333,9 +333,50 @@ Set via environment variables when running the standalone service:
 | `CDC_DB_USER` | Database user |
 | `CDC_DB_PASSWORD` | Database password |
 | `CDC_OUTBOX_TABLE` | Fully-qualified outbox table (e.g. `outbox_schema.outbox`) |
-| `CDC_SERVICE_NAME` | Logical name for this relay instance |
+| `CDC_SERVICE_NAME` | Application name of the producing service. Must match it exactly: the relay creates the exchange `__MR__<CDC_SERVICE_NAME>`, but publishes each event to the exchange named after the application that produced it |
 
 RabbitMQ connection is configured via standard Spring AMQP properties (`spring.rabbitmq.*`).
+
+#### Database user
+
+The relay reads the PostgreSQL replication log, deletes relayed rows, and keeps its position in
+`outbox_schema.debezium_offset_storage`, which it creates on the first start. Run this as a
+superuser, after the outbox table exists:
+
+```sql
+create role cdc_relay login replication password '...';
+grant usage, create on schema outbox_schema to cdc_relay;
+grant select, delete on outbox_schema.outbox to cdc_relay;
+create publication dbz_publication for table outbox_schema.outbox;
+```
+
+Without the publication, the relay tries to create one for all tables, which only a superuser can do.
+
+#### First start
+
+A relay without a stored position starts with the events written from that moment on. **Rows that are
+already in the outbox are not published.** Start the relay before the service writes its first event.
+
+#### Events that cannot be delivered
+
+The relay deletes an outbox row only after RabbitMQ has confirmed its message. If RabbitMQ refuses a
+message, does not answer, or is down, the relay keeps the row and **stops**, so that no event is lost
+or overtaken by a later one. It does not start again by itself:
+
+1. Find the cause in the log, at `Debezium engine stopped`. A refused event is named there by its ID.
+2. Remove the cause: for example, create the missing exchange or make room in the full queue.
+3. Restart the relay. It continues with the event that failed.
+
+Deleting the row does not skip the event, because the relay reads the replication log and not the
+table. An event can be published more than once, for example when a confirm arrives too late;
+consumers can recognize it by the AMQP message ID, which is the event ID.
+
+#### Health
+
+`GET /actuator/health` on port 9091 reports `DOWN` from the moment the relay stops until it is
+restarted, even if PostgreSQL and RabbitMQ are available. Monitor this address. The state of the
+relay is not part of the liveness group (`/actuator/health/liveness`), so a liveness probe on that
+group does not restart a stopped relay.
 
 ### Security properties
 

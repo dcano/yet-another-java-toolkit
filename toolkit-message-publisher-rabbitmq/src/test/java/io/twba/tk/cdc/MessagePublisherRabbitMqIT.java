@@ -14,6 +14,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.amqp.AmqpException;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.Declarable;
@@ -21,6 +22,7 @@ import org.springframework.amqp.core.Declarables;
 import org.springframework.amqp.core.Exchange;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.Queue;
+import org.springframework.amqp.core.QueueBuilder;
 import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.connection.CachingConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
@@ -35,9 +37,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static io.twba.tk.event.TwbaCloudEvent.CLOUD_EVENT_GENERATING_APP_NAME;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 @Testcontainers
@@ -149,6 +153,42 @@ class MessagePublisherRabbitMqIT {
     }
 
     @Test
+    void withConfirmsReturnsOnceTheBrokerHasTheMessage() {
+        String appName = "confirmed-" + UUID.randomUUID();
+        Queue queue = new Queue("q-" + UUID.randomUUID());
+        bind(appName, queue);
+
+        withConfirms(template -> {
+            assertThat(new MessagePublisherRabbitMq(template).publish(cloudEvent(appName, "some.event", "{}"))).isTrue();
+            // No waiting: the message must already be in the queue.
+            assertThat(template.receive(queue.getName())).isNotNull();
+        });
+    }
+
+    @Test
+    void withConfirmsFailsWhenTheQueueRejectsTheMessage() {
+        String appName = "full-" + UUID.randomUUID();
+        Queue queue = QueueBuilder.durable("q-" + UUID.randomUUID()).maxLength(1L)
+                .overflow(QueueBuilder.Overflow.rejectPublish).build();
+        bind(appName, queue);
+
+        withConfirms(template -> {
+            MessagePublisher publisher = new MessagePublisherRabbitMq(template);
+            publisher.publish(cloudEvent(appName, "some.event", "{}"));
+
+            assertThatThrownBy(() -> publisher.publish(cloudEvent(appName, "some.event", "{}")))
+                    .isInstanceOf(AmqpException.class).hasMessageContaining("refused event");
+        });
+    }
+
+    @Test
+    void withConfirmsFailsWhenTheExchangeIsMissing() {
+        withConfirms(template -> assertThatThrownBy(() -> new MessagePublisherRabbitMq(template)
+                .publish(cloudEvent("missing-" + UUID.randomUUID(), "some.event", "{}")))
+                .isInstanceOf(AmqpException.class).hasMessageContaining("refused event").hasMessageContaining("NOT_FOUND"));
+    }
+
+    @Test
     void toolkitQueueBuilderDeclaresTopologyOnBroker() throws Exception {
         RabbitAdmin admin = new RabbitAdmin(connectionFactory);
         String queueName = "orders-" + UUID.randomUUID();
@@ -194,6 +234,26 @@ class MessagePublisherRabbitMqIT {
             assertThat(dead).isNotNull();
             assertThat(new String(dead.getBody(), StandardCharsets.UTF_8)).contains("poison-message");
         });
+    }
+
+    private static void withConfirms(Consumer<RabbitTemplate> test) {
+        CachingConnectionFactory confirming = new CachingConnectionFactory(RABBIT.getHost(), RABBIT.getAmqpPort());
+        confirming.setUsername(RABBIT.getAdminUsername());
+        confirming.setPassword(RABBIT.getAdminPassword());
+        confirming.setPublisherConfirmType(CachingConnectionFactory.ConfirmType.CORRELATED);
+        try {
+            test.accept(new RabbitTemplate(confirming));
+        } finally {
+            confirming.destroy();
+        }
+    }
+
+    private static void bind(String appName, Queue queue) {
+        RabbitAdmin admin = new RabbitAdmin(connectionFactory);
+        TopicExchange exchange = new TopicExchange("__MR__" + appName, true, false);
+        admin.declareExchange(exchange);
+        admin.declareQueue(queue);
+        admin.declareBinding(BindingBuilder.bind(queue).to(exchange).with("#"));
     }
 
     private static void declare(RabbitAdmin admin, Declarables declarables) {

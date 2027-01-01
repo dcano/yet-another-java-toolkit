@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.util.Optional;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
@@ -22,6 +23,8 @@ public class DebeziumMessageRelay implements MessageRelay {
     private final Executor executor = Executors.newSingleThreadExecutor(r -> new Thread(r, "debezium-message-relay"));
     private final CdcRecordChangeConsumer recordChangeConsumer;
     private final DebeziumEngine<RecordChangeEvent<SourceRecord>> debeziumEngine;
+    private volatile boolean running;
+    private volatile Throwable failure;
 
     public DebeziumMessageRelay(DebeziumProperties debeziumProperties,
                                 CdcRecordChangeConsumer recordChangeConsumer) {
@@ -46,6 +49,7 @@ public class DebeziumMessageRelay implements MessageRelay {
         this.debeziumEngine = DebeziumEngine.create(ChangeEventFormat.of(Connect.class))
                 .using(DebeziumConfigurationProvider.outboxConnectorConfig(debeziumProperties).asProperties())
                 .using(connectorCallback) //add connector callback to control connector state
+                .using(this::handleCompletion)
                 .notifying(this::handleChangeEvent)
                 .build();
         this.recordChangeConsumer = recordChangeConsumer;
@@ -59,9 +63,44 @@ public class DebeziumMessageRelay implements MessageRelay {
         recordChangeConsumer.accept(DebeziumCdcRecord.of(struct));
     }
 
+    private void runEngine() {
+        try {
+            debeziumEngine.run();
+        } catch (Throwable t) {
+            handleCompletion(false, t.getMessage(), t);
+            throw t;
+        } finally {
+            running = false;
+        }
+    }
+
+    private void handleCompletion(boolean success, String message, Throwable error) {
+        if (success) {
+            log.info("Debezium engine finished");
+            return;
+        }
+        failure = error;
+        log.error("Debezium engine stopped, no more events are relayed until it is started again: {}", message, error);
+    }
+
+    /**
+     * Whether the engine is running. It does not run again by itself once it has stopped.
+     */
+    public boolean isRunning() {
+        return running;
+    }
+
+    /**
+     * The error that stopped the engine, or empty if it is running or was stopped on purpose.
+     */
+    public Optional<Throwable> failure() {
+        return Optional.ofNullable(failure);
+    }
+
     @Override
     public void start() {
-        this.executor.execute(debeziumEngine);
+        running = true;
+        this.executor.execute(this::runEngine);
         log.info("Debezium CDC started");
     }
 

@@ -46,7 +46,7 @@ The relay was then tested against a broker that refuses messages, once with fixe
 
 **Open the transaction in the JPA cleaner.** `OutboxCleanerJpa.deleteByUuid` becomes transactional. Putting the transaction in the CDC module would tie it to Spring, and it would have to be repeated by anyone who builds their own relay.
 
-**Wait for the publisher confirm before deleting.** The publisher sends with correlated confirms and waits a limited time, 5 seconds in the trial. A refusal or a timeout is an error, so the row is not deleted. The runtime turns confirms on in its own configuration, next to publisher returns, so that a property cannot switch them off by accident. Other users of the publisher class without confirms keep today's behavior. Collecting confirms in batches would be faster, but the relay already handles one event at a time and deletes each row separately.
+**Wait for the publisher confirm before deleting.** The publisher sends with correlated confirms and waits a limited time, 5 seconds by default. A refusal or a timeout is an error, so the row is not deleted. The runtime turns confirms on in its own configuration, next to publisher returns, so that a property cannot switch them off by accident. Other users of the publisher class without confirms keep today's behavior. Collecting confirms in batches would be faster, but the relay already handles one event at a time and deletes each row separately.
 
 **Stop at an event that cannot be delivered.** This is what the relay already does when the broker is down. Skipping the event would lose it or change the order, and a retry loop would hide the problem. After a restart, the relay resumes from its stored position, which is before the failed event.
 
@@ -72,8 +72,8 @@ Do this change first:
 ## Risks / Trade-offs
 
 - [The relay does not publish rows already in the outbox when it starts without a stored position, so events written between stopping a v2.0.0 relay and starting this one may be missed] → Let the old relay drain the outbox while writers are paused, then switch.
-- [The CDC database user needs to delete from the outbox table and to create and write the offset table] → Document the required privileges.
-- [One event that is always refused blocks all later ones] → Intended: nothing is lost, and health shows it. Document how to find the event in the log and remove its row.
+- [The CDC database user needs to delete from the outbox table and to create and write the offset table] → Document the required privileges, and run the integration test with exactly those. The publication has to be created beforehand, because Debezium would otherwise create one for all tables, which needs a superuser.
+- [One event that is always refused blocks all later ones] → Intended: nothing is lost, and health shows it. Document how to find the event in the log and remove the cause. Deleting its row does not help, because the relay reads the replication log and not the table.
 - [An event can be published twice if the confirm arrives late] → Consumers must already expect this. They can use the message ID to detect it.
 - [Waiting for each confirm lowers throughput] → Not measured. Run the performance test application before and after.
 - [The relay publishes to an exchange named after the event's source, but declares the one named after `CDC_SERVICE_NAME`. If they differ, every event is refused] → Until now this lost events silently; now the relay stops. Document that both names must be equal.

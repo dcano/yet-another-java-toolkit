@@ -1,12 +1,12 @@
 package io.twba.tk.cdc.outbox.jpa;
 
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import lombok.Data;
-import org.hibernate.annotations.JdbcTypeCode;
-import org.hibernate.type.SqlTypes;
+import org.hibernate.annotations.ColumnTransformer;
 
 @Data
 @Entity
@@ -19,9 +19,12 @@ public class OutboxMessageEntity {
 
     @Id
     String uuid;
-    @JdbcTypeCode(SqlTypes.JSON)
+    // Plain text with a cast, so that Hibernate does not need a JSON library of its own.
+    @Column(columnDefinition = "jsonb")
+    @ColumnTransformer(write = "?::jsonb")
     String metadata;
-    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    @ColumnTransformer(write = "?::jsonb")
     String payload;
     String type;
     long epoch;
