@@ -43,6 +43,7 @@ public class DebeziumMessageRelayTest {
     private static final Logger log = LoggerFactory.getLogger(DebeziumMessageRelayTest.class);
 
     private DebeziumMessageRelay debeziumMessageRelay;
+    private DebeziumProperties debeziumProperties;
     private static Map<String, String> debeziumOffsetStorageProps;
 
     private static Map<String, String> debeziumCustomProps;
@@ -86,7 +87,7 @@ public class DebeziumMessageRelayTest {
     void setUp() {
         DebeziumProperties.SourceDatabaseProperties sourceDatabaseProperties = getSourceDatabaseProperties();
         DebeziumProperties.OffsetProperties offsetProperties = getOffsetProperties();
-        DebeziumProperties debeziumProperties = new DebeziumProperties();
+        debeziumProperties = new DebeziumProperties();
         debeziumProperties.setConnectorClass("io.debezium.connector.postgresql.PostgresConnector");
         debeziumProperties.setSourceDatabaseProperties(sourceDatabaseProperties);
         debeziumProperties.setOffsetStorage(offsetProperties);
@@ -115,6 +116,7 @@ public class DebeziumMessageRelayTest {
         Awaitility.await()
                 .atMost(10, TimeUnit.SECONDS)
                 .until(() -> debeziumEngineStarted.get());
+        assertTrue(debeziumMessageRelay.isRunning());
         debeziumMessageRelay.stop();
 
         Awaitility.await()
@@ -123,6 +125,20 @@ public class DebeziumMessageRelayTest {
 
         assertTrue(debeziumEngineStarted.get() &&
                 debeziumEngineStopped.get());
+        Awaitility.await().atMost(10, TimeUnit.SECONDS).until(() -> !debeziumMessageRelay.isRunning());
+        assertThat(debeziumMessageRelay.failure()).isEmpty();
+    }
+
+    @Test
+    public void shouldReportTheErrorThatStoppedTheEngine() {
+        debeziumProperties.getSourceDatabaseProperties().setPassword("wrong");
+        DebeziumMessageRelay failingRelay = new DebeziumMessageRelay(debeziumProperties, cdcRecord -> {});
+        assertThat(failingRelay.isRunning()).isFalse();
+
+        failingRelay.start();
+
+        Awaitility.await().atMost(30, TimeUnit.SECONDS).until(() -> !failingRelay.isRunning());
+        assertThat(failingRelay.failure()).isPresent();
     }
 
     @Test
